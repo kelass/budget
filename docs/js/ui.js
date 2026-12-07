@@ -1450,9 +1450,17 @@
       if (navigator.onLine !== false) setTimeout(syncRates, 1500);
     } catch (e) {
       console.error(e);
-      el.device.innerHTML = `<div class="boot"><span class="err">Не удалось запустить базу данных</span><span>${esc(e.message || e)}</span></div>`;
+      showBootError(e);
     }
   }
 
-  window.BudgetUI = { boot, flush: () => (svc ? svc.db.flush() : Promise.resolve()) };
+  /** Экран ошибки запуска. Плашку «Доступна новая версия» сохраняем: обновление и есть выход. */
+  function showBootError(e) {
+    const device = el.device || document.getElementById('device');
+    const bar = document.getElementById('update-bar');
+    device.innerHTML = `<div class="boot"><span class="err">Не удалось запустить базу данных</span><span>${esc(e.message || e)}</span></div>`;
+    if (bar) device.appendChild(bar);
+  }
+
+  window.BudgetUI = { boot, showBootError, flush: () => (svc ? svc.db.flush() : Promise.resolve()) };
 })();

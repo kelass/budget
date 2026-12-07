@@ -169,11 +169,50 @@
       this.db = bytes ? new this.SQL.Database(bytes) : new this.SQL.Database();
       this._configure();
       this._migrate();
+      this._repairForeignKeys();
       return this;
     }
 
+    /** Настройки соединения. Их сбрасывает и export() — sql.js при нём переоткрывает базу. */
     _configure() {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;');
+    }
+
+    /** Файл базы. После export() соединение новое, поэтому настройки применяем заново. */
+    _export() {
+      const bytes = this.db.export();
+      this._configure();
+      return bytes;
+    }
+
+    /**
+     * Чинит ссылки, оставшиеся без родителя. Раньше после первого сохранения внешние ключи
+     * выключались (см. _export), и удаление категории не удаляло её лимиты — а в новом месяце
+     * их копирование падало. Производное (лимиты, ожидания) удаляем, как сделал бы CASCADE;
+     * деньги (траты, зачисления) не теряем — переносим в архивного родителя.
+     */
+    _repairForeignKeys() {
+      if (!this.all('PRAGMA foreign_key_check').length) return false;
+      this.db.exec('BEGIN');
+      try {
+        this.run('DELETE FROM category_limits WHERE category_id NOT IN (SELECT id FROM categories)');
+        this.run('DELETE FROM income_plans WHERE type_id NOT IN (SELECT id FROM income_types)');
+        if (this.value('SELECT 1 FROM expenses WHERE category_id NOT IN (SELECT id FROM categories) LIMIT 1')) {
+          this.run(`INSERT INTO categories(name, color, sort, archived)
+                    VALUES ('Удалённая категория', '#7A7F8A', (SELECT COALESCE(MAX(sort), 0) + 1 FROM categories), 1)`);
+          this.run('UPDATE expenses SET category_id = ? WHERE category_id NOT IN (SELECT id FROM categories)', [this.lastId()]);
+        }
+        if (this.value('SELECT 1 FROM incomes WHERE type_id NOT IN (SELECT id FROM income_types) LIMIT 1')) {
+          this.run(`INSERT INTO income_types(name, sort, archived)
+                    VALUES ('Удалённый тип', (SELECT COALESCE(MAX(sort), 0) + 1 FROM income_types), 1)`);
+          this.run('UPDATE incomes SET type_id = ? WHERE type_id NOT IN (SELECT id FROM income_types)', [this.lastId()]);
+        }
+        const left = this.all('PRAGMA foreign_key_check');
+        if (left.length) throw new Error('Не удалось починить связи в таблице ' + left[0].table);
+        this.db.exec('COMMIT');
+      } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+      this.persistSoon();
+      return true;
     }
 
     _migrate() {
@@ -224,10 +263,10 @@
     async flush() {
       clearTimeout(this._timer); this._timer = null;
       if (!this.db) return;
-      await this.store.save(this.db.export());
+      await this.store.save(this._export());
     }
 
-    exportBytes() { return this.db.export(); }
+    exportBytes() { return this._export(); }
 
     /** Заменяет базу файлом резервной копии (после проверки, что это наша база). */
     async replaceWith(bytes) {
@@ -240,6 +279,7 @@
       this.db = probe;
       this._configure();
       this._migrate();
+      this._repairForeignKeys();
       await this.flush();
     }
 
